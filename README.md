@@ -35,70 +35,49 @@ ambiguous evidence always reports `UNKNOWN`, never `PASS`.
 
 ---
 
-## Quick Start (from Checkout)
+## Try the demo first
+
+From the repository folder, run this with Python 3.9 or newer. Use a new directory name each time.
+
+```bash
+python3 scripts/demo_audit.py --output-dir demo-artifacts
+```
+
+Open `demo-artifacts/comparison.html` in your browser. The sample shows a file-permissions finding change from **FAIL** to **PASS**. The demo uses synthetic data.
+
+## Run your first Linux audit
+
+**1. Set up LINSBA from the repository folder.**
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
-
-linsba --version
-linsba audit --policy examples/server-policy.json --summary
 ```
 
-An audit can save a valid report and still exit `1` or `2`, so run commands
-separately rather than chaining with `&&`:
+If you downloaded the wheel instead, follow the [offline installation guide](docs/INSTALL.md).
+
+**2. Check your system and save a report.**
 
 ```bash
-linsba audit --policy examples/server-policy.json -o before.json
-# After applying and verifying approved host changes separately:
-linsba audit --policy examples/server-policy.json -o after.json
-linsba compare before.json after.json
+linsba audit --summary
+linsba audit -o audit.html
+```
+
+Open `audit.html` in your browser. **FAIL** means a setting missed the baseline. **UNKNOWN** means LINSBA could not verify it. An audit can save a report successfully and exit with code `1` or `2` because of its findings.
+
+**3. Compare before and after a change.**
+
+Save the first audit as `before.json`. After you make an approved change on the host, run the second audit with the same options.
+
+```bash
+linsba audit -o before.json
+# Make and verify your approved change before running the next line.
+linsba audit -o after.json
 linsba compare before.json after.json -o comparison.html
 ```
 
-To customize a policy first, export the bundled version 1 example (never
-overwrites an existing file):
-
-```bash
-linsba example-policy -o ./server-policy.json
-```
-
-For offline wheel installation (`venv` or `pipx`), `.tar.gz` notes, and
-SHA-256 verification, see [docs/INSTALL.md](docs/INSTALL.md).
-
----
-
-## Offline Demo (No Host Changes)
-
-Run the reproducible fixture demo from a source checkout with Python 3.9+. It
-uses synthetic observations only and never touches host security settings.
-
-```bash
-# Stdout demo (two JSON lines: before FAIL, after PASS for FILE-001)
-python scripts/demo_audit.py
-
-# Write a full offline bundle into a new directory
-python scripts/demo_audit.py --output-dir ./demo-artifacts
-
-# Compare the generated JSON reports offline
-python -m linsba compare ./demo-artifacts/before.json ./demo-artifacts/after.json
-```
-
-`--output-dir` refuses existing directories or invalid paths, uses LINSBA's
-exclusive writer (`save_report`) and comparison APIs (`load_report`, `compare`,
-`render_comparison`), cleans up on error, and writes:
-
-- `before.json` — synthetic insecure state (`FILE-001` fails on mode `0666`)
-- `after.json` — synthetic hardened state (`FILE-001` passes on mode `0644`)
-- `comparison.html` — offline HTML comparison showing `FILE-001` as `resolved`
-
-The demo also runs in isolated mode (`python -I scripts/demo_audit.py`). Unlike
-the fixture demo, CLI overrides (`--passwd-path`, `--shadow-path`,
-`--sshd-config-path`) replace only those file sources while still querying live
-service, firewall, MAC, and directory state.
-
----
+Open `comparison.html` to see what changed. LINSBA creates new report files, so choose a fresh filename if one already exists. For more options, see [CLI usage](#cli-usage--options).
 
 ## Core Architectural Model
 
