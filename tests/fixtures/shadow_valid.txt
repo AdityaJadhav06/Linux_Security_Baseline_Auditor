@@ -1,0 +1,4 @@
+root:$6$rounds=656000$saltsalt$hashedpassword:19000:0:99999:7:::
+daemon:*:19000:0:99999:7:::
+alice:$6$rounds=656000$saltsalt$hashedpassword:19000:1:90:7:::
+bob:$6$rounds=656000$saltsalt$hashedpassword:19000:1:60:7:::

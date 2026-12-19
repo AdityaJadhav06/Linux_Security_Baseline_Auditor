@@ -1,0 +1,4 @@
+# Non-compliant SSH daemon configuration fixture for linsba audit testing
+Port 22
+LogLevel INFO
+PermitRootLogin yes

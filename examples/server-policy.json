@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "profile": "extended",
+  "min_days": 1,
+  "max_days": 60,
+  "max_inactive_days": 14,
+  "require_services": ["chronyd"],
+  "prohibit_services": ["vsftpd"]
+}

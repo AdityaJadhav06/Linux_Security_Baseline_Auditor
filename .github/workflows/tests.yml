@@ -1,0 +1,137 @@
+name: Auditor validation
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            python: '3.9'
+          - os: windows-latest
+            python: '3.9'
+          - os: ubuntu-latest
+            python: '3.13'
+          - os: windows-latest
+            python: '3.13'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e .
+      - run: python -m unittest discover tests -v
+      - run: python -m linsba.cli --help
+      - run: python scripts/demo_audit.py
+      - name: Verify real-host audit produces structured findings
+        run: python scripts/smoke_audit.py
+
+  distribution:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install build frontend
+        run: python -m pip install --upgrade build
+      - name: Build sdist and wheel
+        run: python -m build --outdir dist
+      - name: Verify sdist and wheel contents
+        run: |
+          python - <<'EOF'
+          import json
+          import pathlib
+          import tarfile
+          import tomllib
+          import zipfile
+
+          root = pathlib.Path(".")
+          expected_version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          expected_policy = json.loads((root / "examples" / "server-policy.json").read_text(encoding="utf-8"))
+
+          sdists = sorted((root / "dist").glob("linsba-*.tar.gz"))
+          wheels = sorted((root / "dist").glob("linsba-*.whl"))
+          assert len(sdists) == 1, f"expected one sdist, found {sdists}"
+          assert len(wheels) == 1, f"expected one wheel, found {wheels}"
+          assert sdists[0].name == f"linsba-{expected_version}.tar.gz", sdists[0].name
+          assert wheels[0].name == f"linsba-{expected_version}-py3-none-any.whl", wheels[0].name
+
+          with tarfile.open(sdists[0], "r:gz") as archive:
+              names = set(archive.getnames())
+              policy_member = f"linsba-{expected_version}/examples/server-policy.json"
+              assert policy_member in names, f"missing {policy_member} in sdist"
+              assert f"linsba-{expected_version}/linsba/data/server-policy.json" not in names, "duplicate policy in sdist"
+              sdist_policy = json.loads(archive.extractfile(policy_member).read().decode("utf-8"))
+              assert sdist_policy == expected_policy
+
+          with zipfile.ZipFile(wheels[0]) as archive:
+              names = set(archive.namelist())
+              assert "linsba/__main__.py" in names, "missing __main__.py in wheel"
+              assert "linsba/data/server-policy.json" in names, "missing bundled policy in wheel"
+              wheel_policy = json.loads(archive.read("linsba/data/server-policy.json").decode("utf-8"))
+              assert wheel_policy == expected_policy
+              metadata_member = f"linsba-{expected_version}.dist-info/METADATA"
+              assert metadata_member in names, f"missing {metadata_member} in wheel"
+              metadata_text = archive.read(metadata_member).decode("utf-8")
+              assert f"Version: {expected_version}" in metadata_text.splitlines()
+          EOF
+      - name: Generate and verify SHA-256 checksums
+        run: |
+          cd dist
+          sha256sum linsba-*.whl linsba-*.tar.gz > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - name: Test installed wheel from outside checkout in a clean venv
+        run: |
+          set -euo pipefail
+          WORKDIR="$(mktemp -d)"
+          trap 'rm -rf "$WORKDIR"' EXIT
+          python -m venv "$WORKDIR/venv"
+          "$WORKDIR/venv/bin/python" -m pip install --no-index --no-deps "$GITHUB_WORKSPACE"/dist/linsba-*.whl
+          cd "$WORKDIR"
+          EXPECTED_VERSION="$("$WORKDIR/venv/bin/python" -c 'from importlib.metadata import version; print(version("linsba"))')"
+          test "$("$WORKDIR/venv/bin/linsba" --version)" = "linsba $EXPECTED_VERSION"
+          test "$("$WORKDIR/venv/bin/python" -I -m linsba --version)" = "linsba $EXPECTED_VERSION"
+          "$WORKDIR/venv/bin/linsba" example-policy -o "$WORKDIR/policy.json"
+          BEFORE_HASH="$(sha256sum "$WORKDIR/policy.json" | awk '{print $1}')"
+          set +e
+          "$WORKDIR/venv/bin/linsba" example-policy -o "$WORKDIR/policy.json" 2>/dev/null
+          OVERWRITE_EXIT=$?
+          set -e
+          test "$OVERWRITE_EXIT" -eq 2
+          test "$(sha256sum "$WORKDIR/policy.json" | awk '{print $1}')" = "$BEFORE_HASH"
+          "$WORKDIR/venv/bin/python" -I -m linsba example-policy > "$WORKDIR/stdout-policy.json"
+          cmp -s "$WORKDIR/policy.json" "$WORKDIR/stdout-policy.json"
+          "$WORKDIR/venv/bin/python" - "$GITHUB_WORKSPACE/examples/server-policy.json" "$WORKDIR/policy.json" <<'EOF'
+          import json, pathlib, sys
+          canonical = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          emitted = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+          assert emitted == canonical
+          EOF
+          set +e
+          "$WORKDIR/venv/bin/python" -I -m linsba audit --policy "$WORKDIR/policy.json" --summary --json > "$WORKDIR/summary.json"
+          AUDIT_EXIT=$?
+          set -e
+          test "$AUDIT_EXIT" -eq 0 -o "$AUDIT_EXIT" -eq 1 -o "$AUDIT_EXIT" -eq 2
+          "$WORKDIR/venv/bin/python" - "$WORKDIR/summary.json" <<'EOF'
+          import json, pathlib, sys
+          summary = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          assert {"policy_id", "controls", "findings", "counts"}.issubset(summary.keys())
+          EOF
+          "$WORKDIR/venv/bin/python" "$GITHUB_WORKSPACE/scripts/smoke_audit.py"
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linsba-dist
+          path: |
+            dist/linsba-*.whl
+            dist/linsba-*.tar.gz
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30

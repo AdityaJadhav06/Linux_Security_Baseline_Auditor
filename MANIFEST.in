@@ -1,0 +1,6 @@
+include CHANGELOG.md RELEASE_NOTES.md SECURITY.md
+include examples/server-policy.json
+include docs/*.md
+include scripts/*.py
+recursive-include tests *.py
+include tests/fixtures/*.txt
